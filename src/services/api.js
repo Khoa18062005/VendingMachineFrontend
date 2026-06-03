@@ -33,5 +33,10 @@ export const vendingMachineApi = {
   selectProduct: async (productId) => {
     const response = await apiClient.post(`/machine/select?id=${productId}`);
     return response.data;
+  },
+
+  dispenseMachine: async () => {
+    const response = await apiClient.post('/machine/dispense');
+    return response.data;
   }
 };

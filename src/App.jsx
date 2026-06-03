@@ -35,12 +35,7 @@ function App() {
   const [isError, setIsError] = useState(false);
   const [consoleLog, setConsoleLog] = useState('Hệ thống sẵn sàng kết nối.');
 
-  // [BUG-14 FIX] Thêm isLoading state để chặn spam click
   const [isLoading, setIsLoading] = useState(false);
-
-  // [BUG-12 FIX] Tách thành 2 hàm riêng biệt:
-  // - syncProducts: Chỉ gọi khi cần tải lại danh sách sản phẩm (mua hàng)
-  // - syncMachineStatus: Gọi sau mỗi action để cập nhật trạng thái máy
   const syncProducts = async () => {
     try {
       const productData = await vendingMachineApi.getProducts();
@@ -103,11 +98,9 @@ function App() {
     try {
       setIsError(false);
       const data = await vendingMachineApi.ejectMoney();
-      // [BUG-07 FIX] Phản ánh đúng status từ backend
       setIsError(data.status === 'error');
       setLcdMessage(data.message || 'ĐÃ HOÀN TRẢ TIỀN THỪA.');
       setConsoleLog(`Action: ejectMoney() -> State: ${data.current_state}`);
-      // [BUG-12 FIX] Chỉ sync status, không cần tải lại sản phẩm
       await syncMachineStatus();
     } catch (error) {
       setIsError(true);
@@ -128,39 +121,51 @@ function App() {
       const data = await vendingMachineApi.selectProduct(id);
 
       if (data.status === 'error') {
-        // Trường hợp lỗi nghiệp vụ (số dư không đủ, hết hàng...)
         setIsError(true);
         setLcdMessage(data.message);
         setConsoleLog(`Action: selectProduct(id=${id}) -> LỖI: ${data.message}`);
-        await syncMachineStatus();
       } else {
-        // ✅ Mua thành công!
-        // Backend đã chạy qua SoldState → Dispense → NoMoneyState trong 1 lần gọi API
-        // Nên ta tạm thời hiển thị SoldState trên UI để demo đầy đủ vòng chuyển trạng thái
-        setMachine(prev => ({ ...prev, current_state: 'SoldState' }));
-        setLcdMessage('⚙️ Đang tiến hành xuất hàng... (SoldState đang thực thi)');
-        setConsoleLog(`Action: selectProduct(id=${id}) -> SoldState [Dispense đang chạy...]`);
-
-        // Dừng 1.5 giây để người dùng quan sát SoldState ACTIVE trong sơ đồ
-        await new Promise(resolve => setTimeout(resolve, 1500));
-
-        // Sau đó cập nhật state thật (NoMoneyState hoặc SoldOutState)
-        setIsError(false);
-        setLcdMessage(data.message || `ĐÃ XUẤT HÀNG: ${name.toUpperCase()}`);
-        setConsoleLog(`Action: selectProduct(id=${id}) -> Hoàn tất! Kho còn: ${data.count} chiếc`);
-        // Sync cả hai vì số lượng sản phẩm đã thay đổi trong DB
-        await syncProducts();
-        await syncMachineStatus();
+        // ✅ Chọn sản phẩm thành công — máy chuyển sang SoldState thật
+        // Người dùng cần bấm "Nhận hàng" để xuất sản phẩm (Dispense)
+        setLcdMessage(data.message || `Đã chọn: ${name}. Bấm 'Nhận hàng' để xuất sản phẩm.`);
+        setConsoleLog(`Action: selectProduct(id=${id}) -> State: ${data.current_state}`);
       }
+      await syncMachineStatus();
     } catch (error) {
       setIsError(true);
-      // Khi backend trả 400 (số dư không đủ, hết hàng...), axios throw exception
-      // cần đọc message từ error.response.data để hiển thị đúng thông báo
       const msg = error.response?.data?.message;
       setLcdMessage(msg || 'LỖI: GIAO DỊCH THẤT BẠI!');
       setConsoleLog(`Action: selectProduct(id=${id}) -> LỖI: ${msg || error.message}`);
-      // Vẫn cần sync lại trạng thái máy (máy vẫn ở HasMoneyState, số dư không thay đổi)
+      await syncMachineStatus();
+    } finally {
+      setIsLoading(false);
+    }
+  };
 
+  // Xuất hàng (Dispense) — gọi khi người dùng bấm "Nhận hàng" ở SoldState
+  const handleDispense = async () => {
+    if (isLoading) return;
+    setIsLoading(true);
+    try {
+      setIsError(false);
+      const data = await vendingMachineApi.dispenseMachine();
+
+      if (data.status === 'error') {
+        setIsError(true);
+        setLcdMessage(data.message);
+        setConsoleLog(`Action: dispense() -> LỖI: ${data.message}`);
+      } else {
+        setLcdMessage(data.message || 'ĐÃ XUẤT HÀNG THÀNH CÔNG!');
+        setConsoleLog(`Action: dispense() -> State: ${data.current_state} | Kho còn: ${data.count}`);
+      }
+      // Sync cả hai vì số lượng sản phẩm đã thay đổi trong DB
+      await syncProducts();
+      await syncMachineStatus();
+    } catch (error) {
+      setIsError(true);
+      const msg = error.response?.data?.message;
+      setLcdMessage(msg || 'LỖI: XUẤT HÀNG THẤT BẠI!');
+      setConsoleLog(`Action: dispense() -> LỖI: ${msg || error.message}`);
       await syncMachineStatus();
     } finally {
       setIsLoading(false);
@@ -199,7 +204,7 @@ function App() {
           <div>
             <div className="flex items-center justify-between border-b border-slate-800 pb-3 mb-5">
               <h2 className="text-md font-bold text-slate-200 flex items-center gap-2">
-                <span className="text-emerald-500">📥</span> Khay Trưng Bày Đồ Uống (Real Database)
+                <span className="text-emerald-500">📥</span> Khay Trưng Bày Đồ Uống
               </h2>
               <span className="text-[11px] bg-slate-950 px-2 py-1 rounded font-mono text-slate-400 border border-slate-800">
                 Tổng sản phẩm trong kho máy: {machine.count} chiếc
@@ -219,7 +224,8 @@ function App() {
                   const isProdOut = itemQuantity <= 0
                     || isMachineEmpty
                     || machine.current_state === 'SoldOutState'
-                    || machine.current_state === 'NoMoneyState';
+                    || machine.current_state === 'NoMoneyState'
+                    || machine.current_state === 'SoldState';
 
                   return (
                     <div
@@ -278,17 +284,13 @@ function App() {
               )}
             </div>
           </div>
-          <div className="mt-6 p-3 bg-slate-950 rounded-xl border border-slate-800 text-slate-500 text-[11px] text-center italic">
-            * Toàn bộ dữ liệu được liên kết và đồng bộ tự động thông qua cấu trúc thực thể ORM của GORM.
-          </div>
+
         </section>
 
         {/* Panel phải: Điều khiển & Trạng thái */}
         <section className="lg:col-span-5 flex flex-col gap-6">
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-2xl space-y-4">
-            <h2 className="text-md font-bold text-slate-200 flex items-center gap-2 border-b border-slate-800 pb-3">
-              <span>🎛️</span> Bộ Phận Điều Khiển (Client Device)
-            </h2>
+
 
             {/* Màn hình LCD */}
             <div className="bg-black rounded-xl p-4 border-2 border-slate-800 font-mono shadow-inner relative overflow-hidden">
@@ -339,6 +341,19 @@ function App() {
               </div>
             </div>
 
+            {/* ── Nút Nhận hàng (chỉ hiển thị khi SoldState) ── */}
+            {machine.current_state === 'SoldState' && (
+              <button
+                onClick={handleDispense}
+                disabled={isLoading}
+                className={`w-full bg-emerald-700 hover:bg-emerald-600 text-white border border-emerald-600 font-bold py-3 px-4 rounded-xl text-sm uppercase tracking-wider shadow-lg transition-all animate-pulse ${
+                  isLoading ? 'opacity-50 cursor-not-allowed animate-none' : ''
+                }`}
+              >
+                {isLoading ? '⏳ Đang xuất hàng...' : '📦 Nhận hàng (Dispense)'}
+              </button>
+            )}
+
             {/* ── Nút Hủy / Trả tiền ── */}
             <button
               onClick={handleEjectMoney}
@@ -347,7 +362,7 @@ function App() {
                 isLoading ? 'opacity-50 cursor-not-allowed' : ''
               }`}
             >
-              {isLoading ? '⏳ Đang xử lý...' : '↩️ Hủy giao dịch / Trả lại tiền (eject)'}
+              {isLoading ? '⏳ Đang xử lý...' : '↩️ Hủy giao dịch'}
             </button>
           </div>
 
@@ -390,9 +405,7 @@ function App() {
               </div>
             </div>
 
-            <div className="mt-5 p-3 bg-black rounded-xl border border-slate-800 font-mono text-[10px] text-slate-400 shadow-inner">
-              <span className="text-sky-500 font-bold">Terminal Log:</span> {consoleLog}
-            </div>
+
           </div>
         </section>
       </main>
